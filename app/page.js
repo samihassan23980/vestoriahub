@@ -7,12 +7,13 @@ import CTA from "./Components/CTA";
 import AboutUs from "./Components/AboutUs";
 import Process from "./Components/Process";
 import BlogAssembly from "./Components/BlogAssembly";
+import HeroCarousel from "./Components/HeroCarousel";
 
 export default function Home() {
   return (
     <div className="overflow-hidden">
       {/* Instantly loaded Static Sections */}
-      <HeroSection />
+      <HeroCarousel />
 
       {/* Dynamically loaded Blogs with Suspense for fast initial page load */}
       <Suspense

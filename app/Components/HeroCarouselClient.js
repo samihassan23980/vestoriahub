@@ -1,86 +1,494 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
-import Image from "next/image";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import Link from "next/link";
+import Image, { getImageProps } from "next/image";
+import { useRouter } from "next/navigation";
 import useEmblaCarousel from "embla-carousel-react";
+import Autoplay from "embla-carousel-autoplay";
 import {
-  Search,
+  ArrowRight,
+  ChevronLeft,
   ChevronRight,
+  Gift,
+  Percent,
+  Play,
+  Search,
+  ShoppingBag,
+  Sparkles,
   Tag,
   Zap,
-  ArrowRight,
-  Play,
-  ChevronLeft,
-  ShoppingBag,
 } from "lucide-react";
-import Swal from "sweetalert2";
 
-const VideoBackground = ({ desktopUrl, mobileUrl, posterUrl, settings }) => {
-  const videoRef = useRef(null);
+// ─── Config ───────────────────────────────────────────────────────────────────
+
+const AUTOPLAY_DELAY = 7000;
+const MOBILE_QUERY = "(max-width: 767px)";
+const SEARCH_PATH = "/stores";
+const COUNTRY_COOKIE = "country";
+
+const ICONS = { ArrowRight, ChevronRight, Gift, Percent, Play, ShoppingBag, Sparkles, Tag, Zap };
+
+const ALIGN = {
+  left: { block: "items-start text-left", row: "justify-start" },
+  center: { block: "items-center text-center mx-auto", row: "justify-center" },
+  right: { block: "items-end text-right ml-auto", row: "justify-end" },
+};
+
+// VestoriaHub Deep Forest (#10201B), Warm Cream (#FDFBF7) & Gold (#D9A441) Palette
+const THEME = {
+  dark: {
+    heading: "text-[#FDFBF7] [text-shadow:0_2px_16px_rgba(0,0,0,0.45)]",
+    body: "text-[#E2D9CC] [text-shadow:0_1px_10px_rgba(0,0,0,0.4)]",
+    badge: "bg-[#162B24]/85 text-[#FDFBF7] border-[#25473C] backdrop-blur-md",
+    badgeIcon: "text-[#D9A441]",
+  },
+  light: {
+    heading: "text-[#10201B]",
+    body: "text-[#162B24]/90",
+    badge: "bg-[#FDFBF7] text-[#10201B] border-[#D9A441]/40",
+    badgeIcon: "text-[#BE8E34]",
+  },
+};
+
+const CTA_BASE =
+  "inline-flex items-center gap-2 rounded-full px-6 py-3 sm:px-7 sm:py-3.5 text-[14px] sm:text-[16px] font-heading font-bold transition-all hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#D9A441]/30";
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function readCookie(name) {
+  if (typeof document === "undefined") return "";
+  const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
+function clampOpacity(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5;
+}
+
+function hexToRgba(hex, alpha) {
+  let h = String(hex || "").replace("#", "").trim();
+  if (h.length === 3) h = h.split("").map((c) => c + c).join("");
+  if (!/^[0-9a-f]{6}$/i.test(h)) return `rgba(16, 32, 27, ${alpha})`; // #10201B Deep Forest fallback
+  const n = parseInt(h, 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+function overlayStyle(overlay, alignment) {
+  const alpha = clampOpacity(overlay.opacity);
+  const solid = hexToRgba(overlay.color, alpha);
+  const soft = hexToRgba(overlay.color, alpha * 0.5);
+  const clear = hexToRgba(overlay.color, 0);
+
+  if (alignment === "right") {
+    return { backgroundImage: `linear-gradient(to left, ${solid} 0%, ${soft} 35%, ${clear} 65%)` };
+  }
+  if (alignment === "center") {
+    return { backgroundImage: `radial-gradient(ellipse at center, ${solid} 0%, ${soft} 40%, ${clear} 75%)` };
+  }
+  return { backgroundImage: `linear-gradient(to right, ${solid} 0%, ${soft} 35%, ${clear} 65%)` };
+}
+
+function isInternalUrl(url = "") {
+  return url.startsWith("/") && !url.startsWith("//");
+}
+
+function ctaClass(style = "primary", theme = "dark") {
+  const dark = theme === "dark";
+  if (style === "secondary") {
+    return dark
+      ? "border-2 border-[#FDFBF7] text-[#FDFBF7] hover:bg-[#FDFBF7] hover:text-[#10201B]"
+      : "border-2 border-[#10201B] text-[#10201B] hover:bg-[#10201B] hover:text-[#FDFBF7]";
+  }
+  if (style === "ghost") {
+    return dark
+      ? "text-[#FDFBF7] underline-offset-4 hover:underline"
+      : "text-[#10201B] underline-offset-4 hover:underline";
+  }
+  return "bg-gradient-to-r from-[#D9A441] to-[#BE8E34] hover:from-[#E5B558] hover:to-[#D9A441] text-[#16241F] shadow-md";
+}
+
+function matchesViewer(slide, viewer) {
+  const device = slide.targeting?.deviceVisibility || "all";
+  const countries = slide.targeting?.countries || [];
+
+  if (!viewer.ready) return device === "all" && countries.length === 0;
+
+  if (device === "desktop_only" && viewer.isMobile) return false;
+  if (device === "mobile_only" && !viewer.isMobile) return false;
+
+  if (countries.length > 0 && !countries.includes(viewer.country)) return false;
+
+  const start = slide.schedule?.startDate ? new Date(slide.schedule.startDate).getTime() : null;
+  const end = slide.schedule?.endDate ? new Date(slide.schedule.endDate).getTime() : null;
+  if (start && start > viewer.now) return false;
+  if (end && end < viewer.now) return false;
+
+  return true;
+}
+
+function trackClick(slide, cta) {
+  if (typeof window === "undefined" || typeof window.gtag !== "function") return;
+  window.gtag("event", "hero_slide_click", {
+    slide_id: slide._id,
+    campaign: slide.campaignRef || "",
+    cta,
+  });
+}
+
+function renderHeading(text = "", highlight = "") {
+  if (!highlight || !text) return text;
+  const escaped = highlight.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.split(new RegExp(`(${escaped})`, "gi")).map((part, i) =>
+    part.toLowerCase() === highlight.toLowerCase() ? (
+      <span
+        key={i}
+        className="text-transparent bg-clip-text bg-gradient-to-r from-[#E5B558] via-[#F8F0E5] to-[#D9A441]"
+      >
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
+
+// ─── Hooks ────────────────────────────────────────────────────────────────────
+
+function useViewer() {
+  const [viewer, setViewer] = useState({
+    ready: false,
+    isMobile: false,
+    reducedMotion: false,
+    country: "",
+    now: 0,
+  });
 
   useEffect(() => {
-    if (!videoRef.current) return;
-    videoRef.current.defaultMuted = settings?.muted ?? true;
-    videoRef.current.muted = settings?.muted ?? true;
+    const mobileMq = window.matchMedia(MOBILE_QUERY);
+    const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-    if (settings?.autoPlay !== false) {
-      videoRef.current.play().catch(() => {});
-    }
-  }, [settings]);
+    const update = () =>
+      setViewer({
+        ready: true,
+        isMobile: mobileMq.matches,
+        reducedMotion: motionMq.matches,
+        country: readCookie(COUNTRY_COOKIE).toUpperCase(),
+        now: Date.now(),
+      });
 
-  if (!desktopUrl) return null;
+    update();
+    mobileMq.addEventListener("change", update);
+    motionMq.addEventListener("change", update);
+    return () => {
+      mobileMq.removeEventListener("change", update);
+      motionMq.removeEventListener("change", update);
+    };
+  }, []);
+
+  return viewer;
+}
+
+// ─── Media (Full-Frame / Uncropped Responsive Rendering) ──────────────────────
+
+function SlideImage({ media, priority }) {
+  const alt = media.altText || "";
+
+  if (!media.mobileUrl) {
+    return (
+      <Image
+        src={media.desktopUrl}
+        alt={alt}
+        width={1920}
+        height={700}
+        sizes="100vw"
+        priority={priority}
+        quality={85}
+        className="block h-auto w-full object-contain"
+      />
+    );
+  }
+
+  const {
+    props: { srcSet: desktopSrcSet, ...rest },
+  } = getImageProps({
+    alt,
+    src: media.desktopUrl,
+    width: 1920,
+    height: 700,
+    sizes: "100vw",
+    priority,
+    quality: 85,
+  });
+
+  const {
+    props: { srcSet: mobileSrcSet },
+  } = getImageProps({
+    alt,
+    src: media.mobileUrl,
+    width: 768,
+    height: 900,
+    sizes: "100vw",
+    priority,
+    quality: 80,
+  });
+
+  return (
+    <picture className="block w-full">
+      <source media={MOBILE_QUERY} srcSet={mobileSrcSet} />
+      <source media="(min-width: 768px)" srcSet={desktopSrcSet} />
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img {...rest} alt={alt} className="block h-auto w-full object-contain" />
+    </picture>
+  );
+}
+
+function SlideVideo({ media, isActive, isMobile, ready, priority }) {
+  const videoRef = useRef(null);
+  const settings = media.videoSettings || {};
+  const autoPlay = settings.autoPlay !== false;
+  const muted = settings.muted !== false;
+  const loop = settings.loop !== false;
+  const src = isMobile && media.mobileUrl ? media.mobileUrl : media.desktopUrl;
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = muted;
+    if (isActive && autoPlay) video.play().catch(() => {});
+    else video.pause();
+  }, [isActive, autoPlay, muted, src]);
+
+  if (!ready) {
+    return media.posterUrl ? (
+      <Image
+        src={media.posterUrl}
+        alt={media.altText || ""}
+        width={1920}
+        height={700}
+        priority={priority}
+        sizes="100vw"
+        className="block h-auto w-full object-contain"
+      />
+    ) : (
+      <div className="aspect-[16/9] w-full bg-[#10201B] md:aspect-[1920/700]" />
+    );
+  }
 
   return (
     <video
+      key={src}
       ref={videoRef}
-      autoPlay={settings?.autoPlay ?? true}
-      loop={settings?.loop ?? true}
-      muted={settings?.muted ?? true}
+      src={src}
+      poster={media.posterUrl || undefined}
+      muted={muted}
+      loop={loop}
       playsInline
-      poster={posterUrl || ""}
-      className="w-full h-full object-cover opacity-90"
+      preload={isActive ? "auto" : "metadata"}
+      controls={!autoPlay || !muted}
+      aria-label={media.altText || undefined}
+      className="block h-auto w-full object-contain"
+    />
+  );
+}
+
+// ─── Links & CTAs ─────────────────────────────────────────────────────────────
+
+function SlideLink({ href, className, ariaLabel, onClick, children }) {
+  if (isInternalUrl(href)) {
+    return (
+      <Link href={href} className={className} aria-label={ariaLabel} onClick={onClick}>
+        {children}
+      </Link>
+    );
+  }
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="sponsored nofollow noopener noreferrer"
+      className={className}
+      aria-label={ariaLabel}
+      onClick={onClick}
     >
-      {mobileUrl && (
-        <source src={mobileUrl} media="(max-width: 768px)" type="video/mp4" />
+      {children}
+    </a>
+  );
+}
+
+function CtaButton({ cta, theme, onClick }) {
+  if (!cta?.label || !cta?.url) return null;
+  const Icon = cta.icon ? ICONS[cta.icon] || ArrowRight : null;
+
+  return (
+    <SlideLink
+      href={cta.url}
+      className={`group/cta ${CTA_BASE} ${ctaClass(cta.style, theme)}`}
+      onClick={onClick}
+    >
+      {cta.label}
+      {Icon && (
+        <Icon
+          size={18}
+          strokeWidth={2.5}
+          className="transition-transform group-hover/cta:translate-x-1"
+        />
       )}
-      <source src={desktopUrl} type="video/mp4" />
-    </video>
+    </SlideLink>
   );
-};
+}
 
-const IconComponent = ({ name, className }) => {
-  const icons = { Tag, ChevronRight, Zap, ArrowRight, Play, ShoppingBag };
-  const Icon = icons[name] || ArrowRight;
-  return <Icon className={className} size={18} strokeWidth={2.5} />;
-};
+function SearchBar() {
+  const router = useRouter();
+  const [query, setQuery] = useState("");
 
-export default function HeroCarouselClient({ slides }) {
-  const [emblaRef, emblaApi] = useEmblaCarousel({ loop: true, duration: 40 });
+  const onSubmit = (e) => {
+    e.preventDefault();
+    const q = query.trim();
+    if (!q) return;
+    router.push(`${SEARCH_PATH}?search=${encodeURIComponent(q)}`);
+  };
+
+  return (
+    <form role="search" onSubmit={onSubmit} className="group/search relative mb-6 w-full max-w-[580px] lg:mb-8">
+      <label htmlFor="hero-search" className="sr-only">
+        Search stores, brands, or coupons
+      </label>
+      <Search
+        aria-hidden="true"
+        className="pointer-events-none absolute left-5 top-1/2 h-5 w-5 -translate-y-1/2 text-[#A8C3B0] transition-colors group-focus-within/search:text-[#D9A441]"
+      />
+      <input
+        id="hero-search"
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="Search stores, brands, or coupons (e.g. Nike, Amazon)..."
+        className="block h-[54px] sm:h-[60px] w-full rounded-full border-2 border-[#25473C] bg-[#162B24] pl-14 pr-[124px] sm:pr-[136px] text-[14px] sm:text-[16px] text-[#FDFBF7] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition-all placeholder:text-[#A8C3B0]/80 focus:border-[#D9A441] focus:outline-none focus:ring-4 focus:ring-[#D9A441]/20"
+      />
+      <button
+        type="submit"
+        className="absolute bottom-2 right-2 top-2 rounded-full bg-gradient-to-r from-[#D9A441] to-[#BE8E34] hover:from-[#E5B558] hover:to-[#D9A441] px-5 sm:px-6 text-[13px] sm:text-[15px] font-heading font-bold text-[#16241F] shadow-md transition-all flex items-center gap-1.5"
+      >
+        <span>Search</span>
+        <ArrowRight size={15} strokeWidth={2.5} />
+      </button>
+    </form>
+  );
+}
+
+// ─── Slide content ────────────────────────────────────────────────────────────
+
+function SlideContent({ slide, isFirst, onLinkClick }) {
+  const type = slide.slideType;
+  const theme = slide.design?.theme === "light" ? "light" : "dark";
+  const align = ALIGN[slide.design?.alignment] || ALIGN.left;
+  const colors = THEME[theme];
+  const { badge, heading, subheading, highlightWord } = slide.content || {};
+
+  const showText = type !== "image_only";
+  const showCta = type === "full_cta";
+  const globalLink = slide.media?.globalLink;
+  const HeadingTag = isFirst ? "h1" : "h2";
+
+  return (
+    <>
+      {globalLink && !showCta && (
+        <SlideLink
+          href={globalLink}
+          ariaLabel={slide.media?.altText || heading || "Open offer"}
+          className="absolute inset-0 z-10 block"
+          onClick={(e) => onLinkClick(e, slide, "global")}
+        />
+      )}
+
+      {isFirst && !(showText && heading) && (
+        <h1 className="sr-only">{slide.media?.altText}</h1>
+      )}
+
+      {showText && (
+        <div className="pointer-events-none absolute inset-0 z-20 mx-auto flex h-full w-full max-w-[1280px] items-center px-4 py-8 sm:px-6 md:py-12 lg:px-8">
+          <div
+            className={`flex w-full max-w-[650px] flex-col ${align.block} ${
+              showCta ? "pointer-events-auto" : ""
+            }`}
+          >
+            {badge && (
+              <span
+                className={`mb-3 sm:mb-5 inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1 sm:px-4 sm:py-1.5 text-[11px] sm:text-[12px] md:text-[13px] font-bold tracking-wide shadow-md ${colors.badge}`}
+              >
+                <Zap size={14} aria-hidden="true" className={colors.badgeIcon} />
+                {badge}
+              </span>
+            )}
+
+            {heading && (
+              <HeadingTag
+                className={`mb-3 sm:mb-4 font-heading text-[26px] sm:text-[38px] font-extrabold leading-[1.1] tracking-tight md:text-[48px] lg:mb-6 lg:text-[56px] ${colors.heading}`}
+              >
+                {renderHeading(heading, highlightWord)}
+              </HeadingTag>
+            )}
+
+            {subheading && (
+              <p
+                className={`mb-5 sm:mb-8 text-[14px] sm:text-[16px] font-normal leading-[1.6] md:text-[18px] lg:mb-10 ${colors.body}`}
+              >
+                {subheading}
+              </p>
+            )}
+
+            {showCta && (
+              <>
+                <SearchBar />
+                <div className={`flex w-full flex-wrap items-center gap-3 sm:gap-4 ${align.row}`}>
+                  <CtaButton
+                    cta={slide.buttons?.primary}
+                    theme={theme}
+                    onClick={(e) => onLinkClick(e, slide, "primary")}
+                  />
+                  <CtaButton
+                    cta={slide.buttons?.secondary}
+                    theme={theme}
+                    onClick={(e) => onLinkClick(e, slide, "secondary")}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
+
+export default function HeroCarouselClient({ slides = [], fallback = null }) {
+  const viewer = useViewer();
+
+  const visibleSlides = useMemo(
+    () => slides.filter((s) => s?.media?.desktopUrl && matchesViewer(s, viewer)),
+    [slides, viewer],
+  );
+  const total = visibleSlides.length;
+
+  const [autoplay] = useState(() =>
+    Autoplay({
+      delay: AUTOPLAY_DELAY,
+      playOnInit: false,
+      stopOnInteraction: false,
+      stopOnMouseEnter: true,
+    }),
+  );
+
+  const [emblaRef, emblaApi] = useEmblaCarousel({ loop: true, duration: 30 }, [autoplay]);
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [searchQuery, setSearchQuery] = useState("");
-
-  const scrollPrev = useCallback(() => {
-    if (emblaApi) emblaApi.scrollPrev();
-  }, [emblaApi]);
-
-  const scrollNext = useCallback(() => {
-    if (emblaApi) emblaApi.scrollNext();
-  }, [emblaApi]);
-
-  const scrollTo = useCallback(
-    (index) => {
-      if (emblaApi) emblaApi.scrollTo(index);
-    },
-    [emblaApi],
-  );
-
-  const onSelect = useCallback(() => {
-    if (!emblaApi) return;
-    setSelectedIndex(emblaApi.selectedScrollSnap());
-  }, [emblaApi]);
 
   useEffect(() => {
     if (!emblaApi) return;
+    const onSelect = () => setSelectedIndex(emblaApi.selectedScrollSnap());
     onSelect();
     emblaApi.on("select", onSelect);
     emblaApi.on("reInit", onSelect);
@@ -88,302 +496,146 @@ export default function HeroCarouselClient({ slides }) {
       emblaApi.off("select", onSelect);
       emblaApi.off("reInit", onSelect);
     };
-  }, [emblaApi, onSelect]);
+  }, [emblaApi]);
 
   useEffect(() => {
-    if (!emblaApi || slides.length <= 1) return;
-    const interval = setInterval(() => {
-      emblaApi.scrollNext();
-    }, 7000);
-    return () => clearInterval(interval);
-  }, [emblaApi, slides.length]);
+    if (!emblaApi) return;
+    if (total > 1 && !viewer.reducedMotion) autoplay.play();
+    else autoplay.stop();
+  }, [emblaApi, autoplay, total, viewer.reducedMotion]);
 
-  const handleSearch = (e) => {
-    e.preventDefault();
-    if (!searchQuery.trim()) return;
+  const restartTimer = useCallback(() => {
+    if (autoplay.isPlaying()) autoplay.reset();
+  }, [autoplay]);
 
-    Swal.fire({
-      title: "Searching Deals...",
-      text: `Looking up best coupons for "${searchQuery.trim()}"`,
-      icon: "info",
-      timer: 1500,
-      showConfirmButton: false,
-      // Updated to Body Gym Dark Theme hexes for SweetAlert portal injection
-      background: "#13152B", // navy-600
-      color: "#FFFFFF",
-      iconColor: "#7C5CFC", // purple-500
-      customClass: {
-        popup:
-          "rounded-[12px] shadow-[0_20px_60px_rgba(3,4,10,0.5)] border border-[#2A2D4A]",
-      },
-    });
+  const scrollPrev = useCallback(() => {
+    emblaApi?.scrollPrev();
+    restartTimer();
+  }, [emblaApi, restartTimer]);
+
+  const scrollNext = useCallback(() => {
+    emblaApi?.scrollNext();
+    restartTimer();
+  }, [emblaApi, restartTimer]);
+
+  const scrollTo = useCallback(
+    (index) => {
+      emblaApi?.scrollTo(index);
+      restartTimer();
+    },
+    [emblaApi, restartTimer],
+  );
+
+  const handleLinkClick = useCallback(
+    (e, slide, cta) => {
+      if (emblaApi?.clickAllowed && !emblaApi.clickAllowed()) {
+        e.preventDefault();
+        return;
+      }
+      trackClick(slide, cta);
+    },
+    [emblaApi],
+  );
+
+  const handleKeyDown = (e) => {
+    if (e.target.tagName === "INPUT") return;
+    if (e.key === "ArrowLeft") scrollPrev();
+    if (e.key === "ArrowRight") scrollNext();
   };
 
-  const renderHeading = (text = "", highlight = "", isDarkTheme) => {
-    if (!highlight || !text) return text;
-    const escapedHighlight = highlight.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const parts = text.split(new RegExp(`(${escapedHighlight})`, "gi"));
-    return parts.map((part, index) =>
-      part.toLowerCase() === highlight.toLowerCase() ? (
-        <span
-          key={index}
-          // The body gym template is dark-first; highlighted words pop with the Primary Purple
-          className="text-[var(--color-primary)]"
-        >
-          {part}
-        </span>
-      ) : (
-        part
-      ),
-    );
-  };
-
-  const getSlideHref = (slide) => {
-    if (slide.slideType === "full_cta") return null;
-    return slide.media?.globalLink || null;
-  };
-
-  const renderSlideContent = (slide) => {
-    // Overriding the dynamic logic slightly since the template is globally dark
-    const textColor = "text-[var(--color-text-primary)]";
-    const subtextColor = "text-[var(--color-text-secondary)]";
-    const alignment = slide.design?.alignment || "left";
-
-    const alignmentClasses =
-      {
-        center: "items-center text-center mx-auto",
-        right: "items-end text-right ml-auto",
-        left: "items-start text-left",
-      }[alignment] || "items-start text-left";
-
-    const buttonAlignment =
-      alignment === "center"
-        ? "items-center"
-        : alignment === "right"
-          ? "items-end"
-          : "items-start";
-
-    const buttonJustify = alignment === "center" ? "justify-center" : "";
-    const slideHref = getSlideHref(slide);
-
-    const content = (
-      <div className="w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 relative z-20 py-[64px] lg:py-[96px] h-full flex items-center">
-        <div
-          className={`w-full max-w-[650px] flex flex-col ${alignmentClasses}`}
-        >
-          {slide.content?.badge && (
-            <div className="inline-flex items-center gap-[6px] bg-[var(--color-surface-alt)] text-[var(--color-text-secondary)] border border-[var(--color-border)] px-[12px] py-[6px] rounded-[6px] text-[12px] font-semibold uppercase tracking-wider mb-[20px] lg:mb-[24px] shadow-sm">
-              <Zap size={14} className="text-[var(--color-primary)]" />
-              {slide.content.badge}
-            </div>
-          )}
-
-          {slide.slideType !== "image_only" && slide.content?.heading && (
-            <h1
-              className={`${textColor} text-[36px] md:text-[48px] lg:text-[56px] font-bold leading-[1.2] tracking-tight mb-[16px] lg:mb-[24px]`}
-            >
-              {renderHeading(
-                slide.content.heading,
-                slide.content?.highlightWord,
-                true, // forced dark theme behavior
-              )}
-            </h1>
-          )}
-
-          {slide.slideType !== "image_only" && slide.content?.subheading && (
-            <p
-              className={`${subtextColor} text-[16px] md:text-[18px] leading-[1.7] mb-[32px] lg:mb-[40px] font-regular`}
-            >
-              {slide.content.subheading}
-            </p>
-          )}
-
-          {slide.slideType === "full_cta" && (
-            <div className={`w-full flex flex-col ${buttonAlignment}`}>
-              <form
-                className="relative w-full max-w-[550px] mb-[32px] group"
-                onSubmit={handleSearch}
-              >
-                <div className="absolute inset-y-0 left-[20px] flex items-center pointer-events-none z-10">
-                  <Search className="h-5 w-5 text-[var(--color-lavender-500)] group-focus-within:text-[var(--color-primary)] transition-colors" />
-                </div>
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="block w-full h-[60px] pl-[56px] pr-[130px] rounded-[50px] border border-[var(--color-border)] bg-[var(--color-navy-700)] text-[var(--color-text-primary)] placeholder-[var(--color-lavender-500)] text-[16px] focus:outline-none focus:border-[var(--color-primary)] focus:ring-[4px] focus:ring-[var(--color-primary)]/20 shadow-md transition-all"
-                  placeholder="Search brands or categories..."
-                />
-                <button
-                  type="submit"
-                  className="absolute right-[8px] top-[8px] bottom-[8px] px-[24px] bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-white text-[16px] font-semibold rounded-[50px] shadow-sm transition-all"
-                >
-                  Search
-                </button>
-              </form>
-
-              <div
-                className={`flex flex-wrap items-center gap-[16px] ${buttonJustify}`}
-              >
-                {slide.buttons?.primary?.label &&
-                  slide.buttons?.primary?.url && (
-                    <a
-                      href={slide.buttons.primary.url}
-                      className="group bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-white px-[28px] py-[14px] rounded-[8px] font-bold text-[16px] flex items-center gap-[8px] hover:-translate-y-1 transition-all shadow-[0_8px_24px_rgba(124,92,252,0.25)]"
-                    >
-                      {slide.buttons.primary.label}
-                      {slide.buttons.primary.icon && (
-                        <IconComponent
-                          name={slide.buttons.primary.icon}
-                          className="group-hover:translate-x-1 transition-transform"
-                        />
-                      )}
-                    </a>
-                  )}
-                {slide.buttons?.secondary?.label &&
-                  slide.buttons?.secondary?.url && (
-                    <a
-                      href={slide.buttons.secondary.url}
-                      className={`group px-[28px] py-[14px] rounded-[8px] font-semibold text-[16px] flex items-center gap-[8px] transition-all hover:-translate-y-1 ${
-                        slide.buttons.secondary.style === "ghost"
-                          ? "border-[1.5px] border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface)] hover:text-white"
-                          : slide.buttons.secondary.style === "secondary"
-                            ? "border-[2px] border-[var(--color-primary)] bg-transparent text-[var(--color-primary)] hover:bg-[var(--color-primary)] hover:text-white"
-                            : "border-[1.5px] border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface)] hover:text-white"
-                      }`}
-                    >
-                      {slide.buttons.secondary.label}
-                      {slide.buttons.secondary.icon && (
-                        <IconComponent
-                          name={slide.buttons.secondary.icon}
-                          className="group-hover:translate-x-1 transition-transform"
-                        />
-                      )}
-                    </a>
-                  )}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-
-    if (slideHref) {
-      return (
-        <a
-          href={slideHref}
-          aria-label={
-            slide.media?.altText || slide.internalName || "Hero slide"
-          }
-          className="block h-full w-full"
-        >
-          {content}
-        </a>
-      );
-    }
-    return content;
-  };
+  if (total === 0) return fallback;
 
   return (
-    <section className="relative w-full min-h-[500px] md:min-h-[600px] lg:min-h-[700px] bg-[var(--color-background)] group border-b border-[var(--color-border)]">
-      <div className="overflow-hidden h-full absolute inset-0" ref={emblaRef}>
-        <div className="flex h-full touch-pan-y">
-          {slides.map((slide, index) => {
-            const isVideo = slide.media?.mediaType === "video";
-
-            // LCP Optimization: Pehli slide ki image turant load hogi (priority)
-            const isPriority = index === 0;
+    <section
+      aria-roledescription="carousel"
+      aria-label="Featured offers"
+      onKeyDown={handleKeyDown}
+      className="group relative w-full overflow-hidden border-b border-[#25473C] bg-[#10201B] font-sans"
+    >
+      <div ref={emblaRef} className="relative w-full overflow-hidden">
+        <div className="flex items-start touch-pan-y">
+          {visibleSlides.map((slide, index) => {
+            const media = slide.media || {};
+            const overlay = slide.design?.overlay;
+            const isActive = index === selectedIndex;
+            const showOverlay =
+              overlay?.active === true &&
+              clampOpacity(overlay.opacity) > 0 &&
+              slide.slideType !== "image_only";
 
             return (
               <div
-                key={slide._id}
-                className="relative flex-[0_0_100%] min-w-0 h-full"
+                key={slide._id || index}
+                role="group"
+                aria-roledescription="slide"
+                aria-label={`${index + 1} of ${total}`}
+                className="relative w-full min-w-0 flex-[0_0_100%] select-none bg-[#10201B]"
               >
-                <div className="absolute inset-0 z-0 bg-[var(--color-navy-900)]">
-                  {isVideo ? (
-                    <VideoBackground
-                      desktopUrl={slide.media?.desktopUrl}
-                      mobileUrl={slide.media?.mobileUrl}
-                      posterUrl={slide.media?.posterUrl}
-                      settings={slide.media?.videoSettings}
+                <div className="relative z-0 w-full">
+                  {media.mediaType === "video" ? (
+                    <SlideVideo
+                      media={media}
+                      isActive={isActive}
+                      isMobile={viewer.isMobile}
+                      ready={viewer.ready}
+                      priority={index === 0}
                     />
                   ) : (
-                    <>
-                      {/* Next.js Image: Desktop vs Mobile Art Direction */}
-                      {slide.media?.mobileUrl && (
-                        <div className="block md:hidden relative w-full h-full">
-                          <Image
-                            src={slide.media.mobileUrl}
-                            alt={
-                              slide.media?.altText || slide.internalName || ""
-                            }
-                            fill
-                            priority={isPriority}
-                            sizes="100vw"
-                            className="object-cover"
-                          />
-                        </div>
-                      )}
-
-                      <div
-                        className={`${slide.media?.mobileUrl ? "hidden md:block" : "block"} relative w-full h-full`}
-                      >
-                        <Image
-                          src={slide.media?.desktopUrl}
-                          alt={slide.media?.altText || slide.internalName || ""}
-                          fill
-                          priority={isPriority}
-                          sizes="100vw"
-                          className="object-cover"
-                        />
-                      </div>
-                    </>
+                    <SlideImage media={media} priority={index === 0} />
                   )}
                 </div>
 
-                {slide.design?.overlay?.active && (
+                {showOverlay && (
                   <div
-                    className="absolute inset-0 z-10"
-                    style={{
-                      backgroundColor: slide.design.overlay.color || "#060713", // fallback to navy-900
-                      opacity:
-                        typeof slide.design.overlay.opacity === "number"
-                          ? slide.design.overlay.opacity
-                          : 0.5,
-                    }}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 z-[1]"
+                    style={overlayStyle(overlay, slide.design?.alignment)}
                   />
                 )}
 
-                {renderSlideContent(slide)}
+                <SlideContent
+                  slide={slide}
+                  isFirst={index === 0}
+                  onLinkClick={handleLinkClick}
+                />
               </div>
             );
           })}
         </div>
       </div>
 
-      {slides.length > 1 && (
+      {total > 1 && (
         <>
           <button
+            type="button"
             onClick={scrollPrev}
-            className="absolute left-[16px] top-1/2 -translate-y-1/2 w-[48px] h-[48px] bg-[var(--color-surface)]/50 hover:bg-[var(--color-surface)] backdrop-blur-md rounded-full flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-all z-30 border border-[var(--color-border)] hidden md:flex"
             aria-label="Previous slide"
+            className="absolute left-4 top-1/2 z-40 hidden h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full border border-[#25473C] bg-[#162B24]/85 text-[#FDFBF7] opacity-0 shadow-md backdrop-blur-md transition-opacity hover:border-[#D9A441] hover:text-[#D9A441] focus-visible:opacity-100 group-hover:opacity-100 md:flex"
           >
             <ChevronLeft size={24} />
           </button>
           <button
+            type="button"
             onClick={scrollNext}
-            className="absolute right-[16px] top-1/2 -translate-y-1/2 w-[48px] h-[48px] bg-[var(--color-surface)]/50 hover:bg-[var(--color-surface)] backdrop-blur-md rounded-full flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-all z-30 border border-[var(--color-border)] hidden md:flex"
             aria-label="Next slide"
+            className="absolute right-4 top-1/2 z-40 hidden h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full border border-[#25473C] bg-[#162B24]/85 text-[#FDFBF7] opacity-0 shadow-md backdrop-blur-md transition-opacity hover:border-[#D9A441] hover:text-[#D9A441] focus-visible:opacity-100 group-hover:opacity-100 md:flex"
           >
             <ChevronRight size={24} />
           </button>
-          <div className="absolute bottom-[24px] left-1/2 -translate-x-1/2 flex items-center gap-[8px] z-30">
-            {slides.map((slide, index) => (
+
+          <div className="absolute bottom-4 sm:bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2">
+            {visibleSlides.map((slide, index) => (
               <button
+                type="button"
                 key={slide._id || index}
                 onClick={() => scrollTo(index)}
-                className={`transition-all duration-300 rounded-full ${selectedIndex === index ? "w-[32px] h-[8px] bg-[var(--color-primary)]" : "w-[8px] h-[8px] bg-[var(--color-lavender-500)] hover:bg-[var(--color-lavender-300)]"}`}
                 aria-label={`Go to slide ${index + 1}`}
+                aria-current={selectedIndex === index ? "true" : undefined}
+                className={`h-2 rounded-full transition-all duration-300 ${
+                  selectedIndex === index
+                    ? "w-8 bg-[#D9A441]"
+                    : "w-2 bg-[#A8C3B0]/50 hover:bg-[#A8C3B0]"
+                }`}
               />
             ))}
           </div>
